@@ -1,0 +1,104 @@
+{
+  "generated_at": "2026-12-08 23:07:15",
+  "base_url": "http://127.0.0.1:8080",
+  "socket_dir": "/tmp/force-rt/sockets",
+  "meter": "M-OLD",
+  "window_seconds": 5.0,
+  "checks": [
+    {
+      "name": "CTX-1 回收关闭时两笔等待 5s 有可测切换增量",
+      "pass": true,
+      "detail": "delta_off=666"
+    },
+    {
+      "name": "CTX-2 回收开启后增量 ≤ 关闭时的一半",
+      "pass": true,
+      "detail": "off=666 on=23 ratio=0.035 (限 ≤0.5)"
+    },
+    {
+      "name": "DEMO-1 回收开启且 A 断开后 500ms 内新点读取到本台读数",
+      "pass": true,
+      "detail": "elapsed=107.5ms meter=M-OLD value=120.014 attempts=1"
+    },
+    {
+      "name": "DEMO-2 半开 B 放行后仍收到原表力值",
+      "pass": true,
+      "detail": "meter=M-OLD value=120.024 reply=OK METER=M-OLD KIND=FORCE VALUE=120.024 HELD_RELEASED=1"
+    },
+    {
+      "name": "PID-1 切换回收全程看板 PID 不变",
+      "pass": true,
+      "detail": "850 -> 850"
+    },
+    {
+      "name": "PID-2 切换回收全程仪表 PID 不变",
+      "pass": true,
+      "detail": "meter pid=844（仍存在于 /proc）"
+    }
+  ],
+  "web_pid_start": 850,
+  "meter_pid": 844,
+  "meter_pid_source": "proc-cmdline",
+  "bench_off": {
+    "mode": "off",
+    "enabled": false,
+    "window_seconds": 5.0,
+    "meter_pid": 844,
+    "thread_count": 3,
+    "ctxt_delta_sum": 666,
+    "per_thread_delta": {
+      "1013": 324,
+      "1015": 332,
+      "844": 10
+    }
+  },
+  "bench_on": {
+    "mode": "on",
+    "enabled": true,
+    "window_seconds": 5.0,
+    "meter_pid": 844,
+    "thread_count": 3,
+    "ctxt_delta_sum": 23,
+    "per_thread_delta": {
+      "1022": 7,
+      "1024": 6,
+      "844": 10
+    }
+  },
+  "ctxt_ratio_on_over_off": 0.0345,
+  "functional": {
+    "reclaim_enabled_at_demo": true,
+    "token_a_full_disconnect": "demo-1796771247564-A",
+    "token_b_half_closed": "demo-1796771247564-B",
+    "read_attempts": [
+      {
+        "at_ms": 0.0,
+        "ok": true,
+        "meter": "M-OLD",
+        "value": 120.014,
+        "connection": "per-request"
+      }
+    ],
+    "read_success_elapsed_ms": 107.5,
+    "read_first_attempt_success_ms": 0.0,
+    "read_deadline_ms": 500,
+    "read_ok": true,
+    "read_meter": "M-OLD",
+    "read_value": 120.014,
+    "dashboard_release_external": true,
+    "b_reply": "OK METER=M-OLD KIND=FORCE VALUE=120.024 HELD_RELEASED=1",
+    "b_read_error": null,
+    "b_meter": "M-OLD",
+    "b_value": 120.024,
+    "b_held_released_flag": true,
+    "b_ok": true
+  },
+  "web_pid_end": 850,
+  "pid_stability": {
+    "web_unchanged": true,
+    "meter_unchanged": true,
+    "web_pid": 850,
+    "meter_pid": 844
+  },
+  "all_pass": true
+}

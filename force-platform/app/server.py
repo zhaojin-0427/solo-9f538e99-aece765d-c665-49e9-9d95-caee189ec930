@@ -13,7 +13,9 @@
   POST /api/point        改入口指向 {target: M-OLD|M-NEW}
   POST /api/fix          启用修复（切 fixed 模式，丢弃旧长连接）
   POST /api/rollback     回退（切 legacy 模式并把入口指回旧机）
-  GET  /api/meters       两台仪表自报的连接统计
+  POST /api/reclaim      回收开关 {enabled: bool}，运行期下发两台仪表，
+                         切换不重启 web/仪表，PID 不变
+  GET  /api/meters       两台仪表自报的连接统计（含仪表 PID、回收计数）
   POST /api/hold         挂起一笔读数 {token}，连接保持打开
   POST /api/hold/release {token}  放行挂起读数（写控制目录）
   GET  /api/hold/<token> 查看挂起读数结果
@@ -59,7 +61,8 @@ def _default_state() -> dict:
     return {
         "mode": "legacy",          # legacy=故障版（缓存长连接）/ fixed=修复版
         "target": METER_OLD,       # 入口应指向的仪表
-        "history": [],             # 指向/模式变更留痕
+        "reclaim": False,          # 挂起通道回收开关（运行期切换，不重启任何进程）
+        "history": [],             # 指向/模式/回收开关变更留痕
     }
 
 
@@ -116,6 +119,43 @@ def resolve_entry() -> dict:
         "target": target,
         "exists": os.path.exists(link),
     }
+
+
+def propagate_reclaim(enabled: bool) -> dict:
+    """把回收开关通过行协议下发给两台仪表（各开一条短连接）。
+
+    只写仪表进程内的开关标志，不重启看板/仪表，因此两边 PID 都不变。
+    单台失败不影响另一台，结果逐台返回供页面/脚本核对。
+    """
+    out: dict[str, dict] = {}
+    for meter, fname in METER_FILES.items():
+        try:
+            fields = MeterClient(os.path.join(SOCKET_DIR, fname),
+                                timeout=5.0).set_reclaim(enabled)
+            out[meter] = {"ok": True,
+                          "enabled": fields.get("ENABLED", str(int(enabled))),
+                          "pid": int(fields["PID"]) if fields.get("PID") else None}
+        except (MeterError, OSError) as exc:
+            out[meter] = {"ok": False, "error": str(exc)}
+    return out
+
+
+def startup_sync_reclaim() -> None:
+    """看板启动后把 state.json 里持久化的回收开关补发给仪表。
+
+    Compose 下仪表与看板分别常驻、仪表不读 state.json；若看板重启而
+    state 中 reclaim=True，需要等仪表 socket 就绪后重新下发，保持一致。
+    """
+    state = load_state()
+    enabled = bool(state.get("reclaim", False))
+    if not enabled:
+        return
+    deadline = time.monotonic() + 30.0
+    while time.monotonic() < deadline:
+        results = propagate_reclaim(True)
+        if all(v.get("ok") for v in results.values()):
+            return
+        time.sleep(1.0)
 
 
 def _record(state: dict, action: str, detail: dict) -> None:
@@ -269,11 +309,44 @@ def api_state():
     return jsonify({
         "mode": state["mode"],
         "target": state["target"],
+        "reclaim": bool(state.get("reclaim", False)),
         "pid": os.getpid(),
         "entry": resolve_entry(),
         "legacy_peer": _legacy_peer,
         "held": sorted(_held_reads),
         "history": state["history"],
+    })
+
+
+@app.post("/api/reclaim")
+def api_reclaim():
+    """回收开关：运行期切换挂起通道回收策略，并下发给两台仪表。
+
+    不重启 web/仪表进程，切换前后看板与仪表 PID 均保持不变。
+    body: {"enabled": true|false}
+    """
+    body = request.get_json(silent=True) or {}
+    enabled = body.get("enabled")
+    if not isinstance(enabled, bool):
+        return jsonify({"error": "enabled 必须是布尔值 true/false"}), 400
+    with _state_lock:
+        state = load_state()
+        old = bool(state.get("reclaim", False))
+        state["reclaim"] = enabled
+        _record(state, "reclaim", {"from": old, "to": enabled})
+        save_state(state)
+    # 锁外做 socket 下发，避免网络往返阻塞其它状态接口
+    meters = propagate_reclaim(enabled)
+    ok_all = all(v.get("ok") for v in meters.values())
+    return jsonify({
+        "ok": ok_all,
+        "enabled": enabled,
+        "web_pid": os.getpid(),
+        "meters": meters,
+        "note": ("回收已开启：完全断开的挂起通道将被立即回收，"
+                 "半关闭(SHUT_WR)等待中的通道保留" if enabled else
+                 "回收已关闭：恢复旧版 20ms 文件轮询，断开的挂起通道"
+                 "占用至 120s 保护超时"),
     })
 
 
@@ -390,6 +463,7 @@ def api_hold_release():
     with _held_lock:
         held = _held_reads.get(token)
     result = None
+    external = held is None
     if held is not None:
         try:
             reading = held.wait(timeout=10.0)
@@ -398,7 +472,11 @@ def api_hold_release():
             with _held_lock:
                 _held_reads.pop(token, None)
             held.close()
-    return jsonify({"ok": True, "token": token, "reading": result})
+    # 外部脚本直接挂在仪表上的 token 不在 _held_reads 中：
+    # 放行标志已写入共享控制目录，仪表会把答复发回脚本自己的连接，
+    # 看板这里返回 external=true，由陪测脚本接收并核对原表力值。
+    return jsonify({"ok": True, "token": token,
+                    "external": external, "reading": result})
 
 
 @app.get("/api/hold/<token>")
@@ -477,4 +555,6 @@ if __name__ == "__main__":
     if not os.path.islink(entry_path()):
         state = load_state()
         repoint_entry(state["target"])
+    # 若 state.json 里回收开关为开，后台等仪表就绪后补发一次（不阻塞启动）
+    threading.Thread(target=startup_sync_reclaim, daemon=True).start()
     app.run(host="0.0.0.0", port=8080, threaded=True, use_reloader=False)

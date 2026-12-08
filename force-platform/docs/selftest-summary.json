@@ -1,0 +1,214 @@
+{
+  "pid": 850,
+  "total": 41,
+  "passed": 40,
+  "skipped": 1,
+  "failed": 0,
+  "results": [
+    {
+      "name": "A1 legacy 初始读到旧机 M-OLD",
+      "result": "PASS",
+      "detail": "meter=M-OLD value=120.014 conn=legacy-persistent"
+    },
+    {
+      "name": "A2 读数带仪表号",
+      "result": "PASS",
+      "detail": ""
+    },
+    {
+      "name": "B1 入口符号链接已改指 M-NEW",
+      "result": "PASS",
+      "detail": "dest=/tmp/force-rt/sockets/meter-new.sock"
+    },
+    {
+      "name": "B2 改指后仍读旧机（故障复现）",
+      "result": "PASS",
+      "detail": "meter=M-OLD value=120.024"
+    },
+    {
+      "name": "B3 走的是缓存长连接而非新连接",
+      "result": "PASS",
+      "detail": "legacy-persistent"
+    },
+    {
+      "name": "B4 力值确为旧机基线(~120N)而非新机(~240N)",
+      "result": "PASS",
+      "detail": "value=120.024"
+    },
+    {
+      "name": "C0 strace 可用",
+      "result": "SKIP",
+      "detail": "未找到 strace（Docker 镜像内已装）"
+    },
+    {
+      "name": "D1 挂起读数已建立并占用一路连接",
+      "result": "PASS",
+      "detail": "socket=/tmp/force-rt/sockets/entry.sock"
+    },
+    {
+      "name": "D2 挂起请求处于 pending",
+      "result": "PASS",
+      "detail": ""
+    },
+    {
+      "name": "E1 已切 fixed 模式且入口指向 M-NEW",
+      "result": "PASS",
+      "detail": ""
+    },
+    {
+      "name": "E2 连读 20 次全部成功",
+      "result": "PASS",
+      "detail": "新机次数=20/20"
+    },
+    {
+      "name": "E3 新请求只读新机 M-NEW",
+      "result": "PASS",
+      "detail": "值范围=240.01..240.06"
+    },
+    {
+      "name": "E4 每次都是 per-request 新连接",
+      "result": "PASS",
+      "detail": ""
+    },
+    {
+      "name": "E5 新机业务建连数 = 20（扣除 1 路统计探针）",
+      "result": "PASS",
+      "detail": "delta=21，业务建连=20"
+    },
+    {
+      "name": "E6 连读期间旧机零新增业务连接（仅 1 路统计探针）",
+      "result": "PASS",
+      "detail": "旧机 delta=1（探针 1 + 业务 0 期望）"
+    },
+    {
+      "name": "E7 20 次连读总耗时合理（100ms 就绪窗口/次，串行）",
+      "result": "PASS",
+      "detail": "耗时=2.148s，平均=107ms/次"
+    },
+    {
+      "name": "E8 放行后挂起读数仍由原仪表 M-OLD 答复",
+      "result": "PASS",
+      "detail": "答复仪表=M-OLD 值=120.03"
+    },
+    {
+      "name": "E9 挂起读数拿到的是旧机基线力值",
+      "result": "PASS",
+      "detail": "value=120.03"
+    },
+    {
+      "name": "F1 回退后模式=legacy、入口=M-OLD",
+      "result": "PASS",
+      "detail": ""
+    },
+    {
+      "name": "F2 回落后读数来自 M-OLD",
+      "result": "PASS",
+      "detail": "meter=M-OLD value=120.041"
+    },
+    {
+      "name": "F3 后续读数复用同一条 legacy 长连接",
+      "result": "PASS",
+      "detail": ""
+    },
+    {
+      "name": "G1 全程服务 PID 不变",
+      "result": "PASS",
+      "detail": "pid=850"
+    },
+    {
+      "name": "G2 持续 10 次读数零失败且均为当前指向仪表",
+      "result": "PASS",
+      "detail": "失败=0"
+    },
+    {
+      "name": "H0 看板停读后业务连接归零（探针自身除外）",
+      "result": "PASS",
+      "detail": "new=1 old=1"
+    },
+    {
+      "name": "H1 校准在 2 秒内完成",
+      "result": "PASS",
+      "detail": "耗时=0.1062s"
+    },
+    {
+      "name": "H2 同时取到力值 FORCE 与零点 ZERO",
+      "result": "PASS",
+      "detail": "['FORCE', 'ZERO']"
+    },
+    {
+      "name": "H3 两路均连上新机 M-NEW",
+      "result": "PASS",
+      "detail": ""
+    },
+    {
+      "name": "H4 校准新增业务建连数 = 2（扣除 1 路统计探针）",
+      "result": "PASS",
+      "detail": "raw delta=3"
+    },
+    {
+      "name": "H5 等待时间已报告（100ms 就绪窗口）",
+      "result": "PASS",
+      "detail": "两路并发建连，建连后就绪窗口等待 104ms 量级，总耗时 106ms（限值 2000ms）"
+    },
+    {
+      "name": "H6 校准连接读完即关，业务连接归零（探针自身除外）",
+      "result": "PASS",
+      "detail": "active=1"
+    },
+    {
+      "name": "I1 占满两路后第三路收到 ERR FULL",
+      "result": "PASS",
+      "detail": "ERR FULL CHANNELS=2"
+    },
+    {
+      "name": "I2 满两路时统计接口优雅返回错误（非 500）",
+      "result": "PASS",
+      "detail": "{'detail': 'ERR FULL CHANNELS=2', 'error': 'FULL', 'meter_id': 'M-NEW', 'note': '两路占满，计数暂不可读'}"
+    },
+    {
+      "name": "I3 释放后被拒计数累加",
+      "result": "PASS",
+      "detail": "rejected=2"
+    },
+    {
+      "name": "I4 释放后 active 回落（探针自身除外）",
+      "result": "PASS",
+      "detail": "active=1"
+    },
+    {
+      "name": "J0 回收开关开启并下发两台仪表",
+      "result": "PASS",
+      "detail": "{'M-NEW': True, 'M-OLD': True}"
+    },
+    {
+      "name": "J1 state.reclaim=true 且看板 PID 不变",
+      "result": "PASS",
+      "detail": "reclaim=True pid=850"
+    },
+    {
+      "name": "J2 A 断开后 500ms 内新点读从 M-OLD 取到读数",
+      "result": "PASS",
+      "detail": "elapsed=107.3ms attempts=1 meter=M-OLD"
+    },
+    {
+      "name": "J3 点读值为旧机基线(~120N)",
+      "result": "PASS",
+      "detail": "value=120.024"
+    },
+    {
+      "name": "J4 半开 B 放行后仍收到原表 M-OLD 力值",
+      "result": "PASS",
+      "detail": "external=True reply=OK METER=M-OLD KIND=FORCE VALUE=120.034 HELD_RELEASED=1"
+    },
+    {
+      "name": "J5 A 的死路被仪表回收计数（reclaimed_total 累加）",
+      "result": "PASS",
+      "detail": "before=0 after=1"
+    },
+    {
+      "name": "J6 演示后 M-OLD 业务通道回落（探针自身除外）且仪表 PID 不变",
+      "result": "PASS",
+      "detail": "active=1 pid=844 before=844"
+    }
+  ]
+}

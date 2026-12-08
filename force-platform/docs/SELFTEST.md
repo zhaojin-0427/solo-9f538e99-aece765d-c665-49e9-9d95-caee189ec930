@@ -70,3 +70,31 @@ recvfrom(4<UNIX-STREAM:[43671121->43671820]>,
    已扣除该探针连接（每机 1 路）；满两路时探针连不上，接口降级返回 FULL。
 5. 挂起保护上限 120s，超时回 `ERR HOLD_TIMEOUT`，避免异常 token 永久占路。
 6. 未做前端自动化（E2E 浏览器）测试，看板交互由后端 API 自测覆盖。
+
+---
+
+## 2026-12-08 追加：断连回收开关 + 阶段 J
+
+新增「挂起通道回收」特性与专项报告 [RECLAIM.md](RECLAIM.md)、
+`scripts/reclaim_demo.py`（两笔 A 全断 / B 半关 + 5s 线程自愿切换对照）。
+`scripts/selftest.py` 在 A~I 之后新增**阶段 J（7 项断言）**，在全新本机栈
+（web PID=850、M-OLD PID=844，无 strace 故阶段 C 仍 SKIP）上全量结果为
+**41 项：40 PASS / 1 SKIP / 0 FAIL**（证据 `selftest-summary.json`）：
+
+| 检查 | 实测 |
+| --- | --- |
+| J0 开关经 `/api/reclaim` 下发两台仪表均 OK | M-NEW/M-OLD `ok=true` |
+| J1 `state.reclaim=true` 且看板 PID 不变 | pid=850 |
+| J2 A 完全断开后 500ms 内新点读从 M-OLD 取到 | **107.3ms**，首次尝试成功 |
+| J3 点读为旧机基线 | VALUE=120.024 |
+| J4 半关写端的 B 经看板放行后仍收原表力值 | `OK METER=M-OLD VALUE=120.034 HELD_RELEASED=1` |
+| J5 死路回收计数累加 | `reclaimed_total 0 → 1` |
+| J6 演示后业务通道回落且仪表 PID 不变 | active=1（探针自身），pid=844 |
+
+专项 5s 对照（`reclaim_demo.py`，读 `/proc/<pid>/task/*/status` 汇总）：
+回收关闭 Σ 自愿切换增量 **666**（主线程 +10、两挂起线程 +324/+332），
+开启 **23**（+10/+7/+6），比值 **0.035 ≤ 0.5**；三轮复跑比值
+0.029–0.048。Compose 新增 `reclaim-demo` profile 服务（`pid:
+service:meter-old`），`docker compose config` 经 Compose v2.32.4 校验通过；
+本沙箱无 Docker 守护进程，容器实跑仍待有 Docker 的环境补做（本机同代码
+路径已实测）。

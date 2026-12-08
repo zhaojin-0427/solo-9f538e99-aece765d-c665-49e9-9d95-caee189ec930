@@ -370,6 +370,115 @@ def phase_i_channel_limit() -> None:
           f"active={stats.get('connections_active')}")
 
 
+def phase_j_reclaim(pid: int) -> None:
+    print("\n=== 阶段 J：回收开关 + 同一台表两笔挂起（A 全断 / B 半关） ===")
+    import socket as _socket
+    import threading as _threading
+
+    path = os.path.join(SOCKET_DIR, "meter-old.sock")
+    meters0 = call("GET", "/api/meters")
+    old_pid_before = meters0["M-OLD"].get("pid")
+    reclaimed_before = meters0["M-OLD"].get("reclaimed_total", 0)
+
+    # 经看板开关开启回收（网页开关与 /api/reclaim 同一端点）
+    rc = call("POST", "/api/reclaim", {"enabled": True}, timeout=10)
+    check("J0 回收开关开启并下发两台仪表",
+          rc.get("enabled") is True
+          and all(v.get("ok") for v in rc.get("meters", {}).values()),
+          str({m: v.get("ok") for m, v in rc.get("meters", {}).items()}))
+    st = call("GET", "/api/state")
+    check("J1 state.reclaim=true 且看板 PID 不变",
+          st.get("reclaim") is True and st.get("pid") == pid,
+          f"reclaim={st.get('reclaim')} pid={st.get('pid')}")
+
+    # 固定 per-request 模式并把入口指到旧机，保证点读落在挂起的同一台表
+    call("POST", "/api/fix")
+    call("POST", "/api/point", {"target": "M-OLD"})
+
+    ts = int(time.time())
+    token_a = f"j-reclaim-{ts}-A"
+    token_b = f"j-reclaim-{ts}-B"
+    sock_a = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
+    sock_a.settimeout(5)
+    sock_a.connect(path)
+    sock_a.sendall(f"HOLD {token_a}\n".encode())
+    sock_b = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
+    sock_b.settimeout(10)
+    sock_b.connect(path)
+    sock_b.sendall(f"HOLD {token_b}\n".encode())
+    # B 只关写端，保留读端等放行答复
+    sock_b.shutdown(_socket.SHUT_WR)
+    time.sleep(0.25)
+
+    # A 完全断开 → 500ms 内看板新点读必须从 M-OLD 取到读数
+    t_disc = time.monotonic()
+    sock_a.close()
+    reading = None
+    attempts = 0
+    while time.monotonic() - t_disc < 0.5:
+        attempts += 1
+        try:
+            r = read_once()
+            if r.get("meter_id") == "M-OLD":
+                reading = r
+                break
+        except Exception:  # noqa: BLE001 - 交接瞬间可能 FULL，重试到时限
+            time.sleep(0.02)
+    elapsed_ms = (time.monotonic() - t_disc) * 1000
+    check("J2 A 断开后 500ms 内新点读从 M-OLD 取到读数",
+          reading is not None and elapsed_ms <= 500,
+          f"elapsed={elapsed_ms:.1f}ms attempts={attempts} "
+          f"meter={reading and reading.get('meter_id')}")
+    check("J3 点读值为旧机基线(~120N)",
+          reading is not None and 110 < reading["value"] < 130,
+          f"value={reading and reading.get('value')}")
+
+    # 经看板放行 B（与网页「放行挂起读数」同一端点；token 为外部脚本持有）
+    rel = call("POST", "/api/hold/release", {"token": token_b}, timeout=15)
+    b_line = b""
+    try:
+        sock_b.settimeout(10)
+        f = sock_b.makefile("rb")
+        b_line = f.readline()
+    except OSError as exc:
+        check("J4 半开 B 放行后仍收到原表 M-OLD 力值", False, f"recv 异常 {exc}")
+    else:
+        text = b_line.decode("ascii", "replace").strip()
+        fields = dict(part.split("=", 1) for part in text.split()
+                      if "=" in part and part.split("=", 1)[0].isupper())
+        try:
+            b_value = float(fields.get("VALUE", "nan"))
+        except ValueError:
+            b_value = float("nan")
+        check("J4 半开 B 放行后仍收到原表 M-OLD 力值",
+              text.startswith("OK") and fields.get("METER") == "M-OLD"
+              and 110 < b_value < 130 and "HELD_RELEASED=1" in text,
+              f"external={rel.get('external')} reply={text}")
+    finally:
+        try:
+            sock_b.close()
+        except OSError:
+            pass
+
+    # 回收计数累加、通道回落、仪表 PID 不变
+    end = time.monotonic() + 3.0
+    stats = {}
+    while time.monotonic() < end:
+        stats = call("GET", "/api/meters")["M-OLD"]
+        if stats.get("reclaimed_total", 0) >= reclaimed_before + 1 \
+                and stats.get("connections_active", 99) <= 1:
+            break
+        time.sleep(0.1)
+    check("J5 A 的死路被仪表回收计数（reclaimed_total 累加）",
+          stats.get("reclaimed_total", 0) >= reclaimed_before + 1,
+          f"before={reclaimed_before} after={stats.get('reclaimed_total')}")
+    check("J6 演示后 M-OLD 业务通道回落（探针自身除外）且仪表 PID 不变",
+          stats.get("connections_active", 99) <= 1
+          and stats.get("pid") == old_pid_before,
+          f"active={stats.get('connections_active')} "
+          f"pid={stats.get('pid')} before={old_pid_before}")
+
+
 def main() -> int:
     wait_ready()
     pid = call("GET", "/api/state")["pid"]
@@ -381,6 +490,7 @@ def main() -> int:
     phase_g_pid_and_continuity(pid)
     phase_h_calibrate()
     phase_i_channel_limit()
+    phase_j_reclaim(pid)
 
     summary = os.environ.get("SUMMARY_FILE")
     if summary:

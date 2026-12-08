@@ -165,6 +165,21 @@ class MeterClient:
         finally:
             conn.close()
 
+    def set_reclaim(self, enabled: bool) -> dict:
+        """下发回收开关到仪表（RECLAIM ON/OFF），返回解析后的应答字段。
+
+        开关只改仪表进程内的内存标志，不重启仪表、不换 PID；
+        仪表据此切换挂起等待策略（旧轮询 ↔ 事件驱动+死路回收）。
+        """
+        conn = self._connect()
+        try:
+            resp = self._roundtrip(conn, f"RECLAIM {'ON' if enabled else 'OFF'}")
+        finally:
+            conn.close()
+        if not resp.startswith("OK RECLAIM"):
+            raise MeterError(f"RECLAIM 失败: {resp}")
+        return _parse_kv(resp)
+
     def stat(self) -> dict:
         import json
         conn = self._connect()

@@ -71,5 +71,38 @@ services:
     depends_on:
       - web
 
+  # 断连回收演示：同一台表挂两笔（A 全断 / B 半关写端），
+  # 经看板 API 切换回收、500ms 内点读、放行 B，并做回收关/开各 5s 的
+  # 仪表线程自愿上下文切换对照。
+  # 用法：先 docker compose up -d --build，再
+  #   docker compose --profile demo run --rm reclaim-demo
+  # pid 共享 meter-old 的 PID 命名空间，脚本才能读
+  # /proc/<仪表PID>/task/*/status 汇总各线程切换增量。
+  reclaim-demo:
+    build: .
+    profiles: ["demo"]
+    command:
+      - python3
+      - scripts/reclaim_demo.py
+      - --base-url
+      - http://web:8080
+      - --socket-dir
+      - /var/run/force
+      - --proc-root
+      - /proc
+      - --meter
+      - M-OLD
+      - --window
+      - "5"
+      - --report
+      - /var/run/force/reclaim-report.json
+    volumes:
+      - force-sockets:/var/run/force
+    pid: "service:meter-old"
+    depends_on:
+      - web
+      - meter-old
+      - meter-new
+
 volumes:
   force-sockets:

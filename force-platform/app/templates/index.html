@@ -18,6 +18,17 @@
   .badge.fixed { background:#064e3b; color:#a7f3d0; }
   .badge.old { background:var(--old); color:#fff7ed; }
   .badge.new { background:var(--new); color:#ecfdf5; }
+  .badge.reclaim-on { background:#155e75; color:#cffafe; }
+  .badge.reclaim-off { background:#334155; color:#cbd5e1; }
+  .switch { position:relative; display:inline-block; width:52px; height:28px;
+            vertical-align:middle; }
+  .switch input { opacity:0; width:0; height:0; }
+  .slider { position:absolute; cursor:pointer; inset:0; background:#475569;
+            border-radius:999px; transition:.18s; }
+  .slider::before { content:""; position:absolute; height:22px; width:22px;
+            left:3px; top:3px; background:#fff; border-radius:50%; transition:.18s; }
+  .switch input:checked + .slider { background:#0e7490; }
+  .switch input:checked + .slider::before { transform:translateX(24px); }
   .muted { color:var(--mut); font-size:12px; }
   main { padding:24px; display:grid; gap:20px;
          grid-template-columns:repeat(auto-fit,minmax(360px,1fr)); }
@@ -56,6 +67,7 @@
   <h1>测力台看板</h1>
   <span id="modeBadge" class="badge">…</span>
   <span id="targetBadge" class="badge">…</span>
+  <span id="reclaimBadge" class="badge reclaim-off">回收：关（旧轮询）</span>
   <span class="muted">服务 PID：<b id="pid">-</b> · 共享入口：<code id="entry">-</code></span>
   <span class="muted" id="legacyPeer"></span>
 </header>
@@ -79,6 +91,23 @@
       <button class="btn-green" onclick="doAction('fix')">启用修复</button>
       <button class="btn-red" onclick="doAction('rollback')">回退</button>
     </div>
+    <div class="row" style="align-items:center; gap:12px; margin-top:14px;
+         padding:10px 12px; background:#0b1220; border:1px solid var(--line);
+         border-radius:10px;">
+      <label class="switch" title="运行期切换，看板与仪表 PID 均不变">
+        <input type="checkbox" id="reclaimSwitch" onchange="toggleReclaim()">
+        <span class="slider"></span>
+      </label>
+      <div>
+        <b>挂起通道回收开关</b>
+        <span id="reclaimStateText" class="muted">加载中…</span>
+        <div class="muted" style="margin-top:2px">
+          开启后：陪测程序退出导致<b>完全断开</b>的挂起通道由仪表立即回收
+          （POLLHUP 判死），500ms 内新点读可恢复；只关写端(SHUT_WR)继续等答复的
+          半开笔<b>保留</b>，放行后仍由原表答复。切换不重启任何进程。
+        </div>
+      </div>
+    </div>
   </section>
 
   <section class="card">
@@ -89,8 +118,35 @@
     </div>
     <h2 style="margin-top:18px">仪表连接统计</h2>
     <table id="meterStats"><thead><tr>
-      <th>仪表号</th><th>累计建连</th><th>当前连接</th><th>被拒(满两路)</th><th>成功读数</th><th>挂起</th>
+      <th>仪表号</th><th>仪表 PID</th><th>回收</th><th>累计建连</th>
+      <th>当前连接</th><th>被拒(满两路)</th><th>成功读数</th><th>挂起</th>
+      <th>回收死路</th>
     </tr></thead><tbody></tbody></table>
+  </section>
+
+  <section class="card" style="grid-column:1/-1">
+    <h2>断连回收演示：同一台表挂两笔（本地脚本 · Unix socket 行协议）</h2>
+    <div class="muted" style="margin-bottom:8px">
+      脚本 <code>scripts/reclaim_demo.py</code> 直接连目标仪表 socket 挂两笔：
+      第一笔 <b>完全断开</b>（close），第二笔只 <code>shutdown(SHUT_WR)</code>
+      关写端并继续等答复。它会经本看板的同一套 API 完成
+      <b>切换回收 → 点读 → 放行</b>，并测量回收关/开各 5 秒内仪表进程各线程
+      自愿上下文切换增量之和（开启后须 ≤ 关闭时的一半）。
+    </div>
+    <div class="row" style="align-items:center">
+      <code id="reclaimCmd" style="flex:1; padding:10px 12px; white-space:pre-wrap">
+python3 scripts/reclaim_demo.py --meter M-OLD
+# 或一键包装（本机联调）：scripts/reclaim_demo.sh all
+# Compose：docker compose --profile demo run --rm reclaim-demo</code>
+      <button class="btn-blue" onclick="copyReclaimCmd()">复制命令</button>
+    </div>
+    <div id="reclaimDemoResult" class="muted" style="margin-top:10px">
+      脚本会依次调用本看板的 <code>POST /api/reclaim</code>（切换回收）、
+      <code>GET /api/read</code>（500ms 内点读）、
+      <code>POST /api/hold/release</code>（放行第二笔），与页面上的开关、
+      「读一次力值」「放行挂起读数」按钮走同一套接口；5 秒对照的线程
+      自愿上下文切换增量由脚本读 <code>/proc/&lt;仪表PID&gt;/task/*/status</code> 汇总。
+    </div>
   </section>
 
   <section class="card" style="grid-column:1/-1">
@@ -108,6 +164,7 @@
 
 <script>
 let timer = null;
+let reclaimBusy = false;
 function log(msg, cls='') {
   const el = document.getElementById('log');
   const d = document.createElement('div');
@@ -124,6 +181,42 @@ async function api(path, opts={}) {
 function meterTag(m) {
   return '<span class="meter-tag ' + m + '">' + m + '</span>';
 }
+function renderReclaim(on) {
+  const badge = document.getElementById('reclaimBadge');
+  badge.textContent = on ? '回收：开（死路即时回收）' : '回收：关（旧 20ms 轮询）';
+  badge.className = 'badge ' + (on ? 'reclaim-on' : 'reclaim-off');
+  const sw = document.getElementById('reclaimSwitch');
+  if (!reclaimBusy) sw.checked = !!on;
+  document.getElementById('reclaimStateText').textContent =
+    on ? '当前已开启：完全断开的挂起通道即时回收，半开等待保留'
+       : '当前关闭：沿用旧行为，断开的挂起通道占用至 120s 超时';
+}
+async function toggleReclaim() {
+  const want = document.getElementById('reclaimSwitch').checked;
+  reclaimBusy = true;
+  try {
+    const r = await api('/api/reclaim', {method:'POST',
+      body: JSON.stringify({enabled: want})});
+    renderReclaim(r.enabled);
+    const detail = Object.entries(r.meters || {}).map(([m, v]) =>
+      m + ':' + (v.ok ? ('OK pid=' + (v.pid ?? '?')) : ('FAIL ' + v.error))).join('；');
+    log('回收开关 → ' + (r.enabled ? '开启' : '关闭') +
+        '（web PID=' + r.web_pid + '，仪表下发：' + detail + '）',
+        r.ok ? 'ok' : 'err');
+  } catch (e) {
+    document.getElementById('reclaimSwitch').checked = !want;
+    log('回收开关切换失败：' + e.message, 'err');
+  } finally {
+    reclaimBusy = false;
+    refreshState();
+  }
+}
+function copyReclaimCmd() {
+  const txt = document.getElementById('reclaimCmd').innerText;
+  navigator.clipboard?.writeText(txt).then(
+    () => log('演示命令已复制到剪贴板', 'ok'),
+    () => log('复制失败，请手动选择命令文本', 'warn'));
+}
 async function refreshState() {
   const s = await api('/api/state');
   const mb = document.getElementById('modeBadge');
@@ -136,6 +229,7 @@ async function refreshState() {
   document.getElementById('entry').textContent = s.entry.dest + ' → ' + s.entry.target;
   document.getElementById('legacyPeer').innerHTML = s.legacy_peer
     ? 'legacy 长连接实际对端：' + meterTag(s.legacy_peer) : '';
+  renderReclaim(!!s.reclaim);
   refreshStats();
 }
 async function refreshStats() {
@@ -144,11 +238,15 @@ async function refreshStats() {
   tb.innerHTML = '';
   for (const [id, st] of Object.entries(stats)) {
     const tr = document.createElement('tr');
-    if (st.error) { tr.innerHTML = '<td>'+id+'</td><td colspan=5 class="err">'+st.error+'</td>'; }
+    if (st.error) { tr.innerHTML = '<td>'+id+'</td><td colspan=8 class="err">'+st.error+'</td>'; }
     else {
-      tr.innerHTML = '<td>'+meterTag(id)+'</td><td>'+st.connections_total+
+      tr.innerHTML = '<td>'+meterTag(id)+'</td>' +
+        '<td>'+(st.pid ?? '-')+'</td>' +
+        '<td>'+(st.reclaim_enabled ? '<span class="ok">ON</span>' : 'OFF')+'</td>' +
+        '<td>'+st.connections_total+
         '</td><td>'+st.connections_active+'</td><td>'+st.connections_rejected+
-        '</td><td>'+st.reads_total+'</td><td>'+st.held_total+'</td>';
+        '</td><td>'+st.reads_total+'</td><td>'+st.held_total+
+        '</td><td>'+(st.reclaimed_total ?? 0)+'</td>';
     }
     tb.appendChild(tr);
   }

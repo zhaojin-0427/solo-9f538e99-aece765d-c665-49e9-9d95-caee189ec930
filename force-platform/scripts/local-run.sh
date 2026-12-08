@@ -12,7 +12,12 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 RUN_DIR="${RUN_DIR:-/tmp/force-rt}"
 VENV="${VENV:-/tmp/probe-venv}"
 LOG_DIR="${RUN_DIR}/logs"
-PY="${VENV}/bin/python"
+# 优先用显式 PY，其次项目 venv；venv 不存在时回退系统 python3
+# （flask 装在用户站点 ~/.local 时系统 python3 同样可导入）。
+PY="${PY:-${VENV}/bin/python}"
+if [ ! -x "${PY}" ]; then
+  PY="$(command -v python3)"
+fi
 STRACE_LIB="/tmp/strace-root/usr/lib/x86_64-linux-gnu"
 STRACE_BIN="${STRACE_BIN:-/tmp/strace-root/usr/bin/strace}"
 BOOT_STRACE_LOG="${RUN_DIR}/web-boot.strace"
@@ -67,10 +72,23 @@ start_web() {
 }
 
 up() {
-  [ -x "${PY}" ] || { echo "缺少 ${PY}，先建 venv 并 pip install flask"; exit 1; }
+  if ! "${PY}" -c "import flask" >/dev/null 2>&1; then
+    echo "缺少 flask：请先建 venv 并 pip install -r requirements.txt，" \
+         "或用 python3 -m pip install --user flask==3.1.3（当前 PY=${PY}）"
+    exit 1
+  fi
   start_meters
   start_web "${1:-plain}"
   echo "已启动：web=http://127.0.0.1:8080  PID 文件在 ${RUN_DIR}/*.pid"
+  echo "断连回收演示：scripts/local-run.sh reclaim"
+}
+
+reclaim() {
+  BASE_URL="${BASE_URL:-http://127.0.0.1:8080}" \
+  SOCKET_DIR="${RUN_DIR}/sockets" \
+  RUN_DIR="${RUN_DIR}" \
+  PY="${PY}" \
+    bash "${ROOT}/scripts/reclaim_demo.sh" "${@:-all}"
 }
 
 down() {
@@ -107,5 +125,7 @@ case "${1:-}" in
   down) down ;;
   logs) tail -f "${LOG_DIR}"/*.log ;;
   selftest) selftest ;;
-  *) echo "用法: $0 up|up-strace|down|logs|selftest"; exit 1 ;;
+  reclaim) shift; reclaim "$@" ;;
+  *) echo "用法: $0 up|up-strace|down|logs|selftest|reclaim [all|bench|demo]"
+     exit 1 ;;
 esac
