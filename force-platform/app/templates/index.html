@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>测力台看板 · 换表修复演示</title>
+<style>
+  :root { --old:#b45309; --new:#047857; --bg:#0f172a; --card:#1e293b;
+          --txt:#e2e8f0; --mut:#94a3b8; --line:#334155; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.6 -apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;
+         background:var(--bg); color:var(--txt); }
+  header { padding:18px 24px; border-bottom:1px solid var(--line);
+           display:flex; align-items:center; gap:16px; flex-wrap:wrap; }
+  h1 { font-size:18px; margin:0; }
+  .badge { padding:3px 10px; border-radius:999px; font-size:12px; font-weight:600; }
+  .badge.legacy { background:#7f1d1d; color:#fecaca; }
+  .badge.fixed { background:#064e3b; color:#a7f3d0; }
+  .badge.old { background:var(--old); color:#fff7ed; }
+  .badge.new { background:var(--new); color:#ecfdf5; }
+  .muted { color:var(--mut); font-size:12px; }
+  main { padding:24px; display:grid; gap:20px;
+         grid-template-columns:repeat(auto-fit,minmax(360px,1fr)); }
+  .card { background:var(--card); border:1px solid var(--line);
+          border-radius:12px; padding:18px; }
+  .card h2 { margin:0 0 12px; font-size:15px; color:#cbd5e1; }
+  .reading { font-size:34px; font-weight:700; letter-spacing:.5px; }
+  .reading .unit { font-size:15px; color:var(--mut); font-weight:400; }
+  .meter-tag { display:inline-block; margin-left:10px; padding:2px 9px;
+               border-radius:6px; font-size:13px; font-weight:700; }
+  .meter-tag.M-OLD { background:var(--old); color:#fff; }
+  .meter-tag.M-NEW { background:var(--new); color:#fff; }
+  button { border:0; border-radius:8px; padding:9px 14px; font-size:13px;
+           font-weight:600; cursor:pointer; color:#fff; }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  .btn-blue { background:#1d4ed8; } .btn-green { background:#047857; }
+  .btn-red { background:#b91c1c; } .btn-amber { background:#b45309; }
+  .btn-gray { background:#475569; }
+  .row { display:flex; gap:10px; flex-wrap:wrap; margin-top:10px; }
+  table { width:100%; border-collapse:collapse; font-size:12.5px; }
+  th,td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); }
+  th { color:var(--mut); font-weight:600; }
+  .log { max-height:220px; overflow:auto; font-family:ui-monospace,Menlo,monospace;
+         font-size:12px; background:#0b1220; border-radius:8px; padding:10px; }
+  .log div { padding:2px 0; border-bottom:1px dotted #1e293b; }
+  .ok { color:#34d399; } .warn { color:#fbbf24; } .err { color:#f87171; }
+  label { font-size:12px; color:var(--mut); margin-right:8px; }
+  input[type=text] { background:#0b1220; border:1px solid var(--line); color:var(--txt);
+                     border-radius:6px; padding:7px 10px; width:140px; }
+  .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+  code { background:#0b1220; padding:1px 6px; border-radius:4px; font-size:12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>测力台看板</h1>
+  <span id="modeBadge" class="badge">…</span>
+  <span id="targetBadge" class="badge">…</span>
+  <span class="muted">服务 PID：<b id="pid">-</b> · 共享入口：<code id="entry">-</code></span>
+  <span class="muted" id="legacyPeer"></span>
+</header>
+
+<main>
+  <section class="card">
+    <h2>实时读数（读数旁标注仪表号）</h2>
+    <div class="reading">
+      <span id="forceVal">--</span><span class="unit"> N</span>
+      <span id="forceMeter" class="meter-tag">--</span>
+    </div>
+    <div class="muted" id="forceMeta">等待读数…</div>
+    <div class="row">
+      <button class="btn-blue" onclick="readOnce()">读一次力值</button>
+      <button class="btn-gray" onclick="readZero()">读零点</button>
+      <label><input type="checkbox" id="auto" onchange="toggleAuto()"> 自动连读（1s）</label>
+    </div>
+    <div class="row">
+      <button class="btn-amber" onclick="point('M-OLD')">入口指旧机 M-OLD</button>
+      <button class="btn-amber" onclick="point('M-NEW')">入口指新机 M-NEW</button>
+      <button class="btn-green" onclick="doAction('fix')">启用修复</button>
+      <button class="btn-red" onclick="doAction('rollback')">回退</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>校准端（停读后 2 秒内并发连两路）</h2>
+    <div id="calResult" class="muted">尚未校准。请先停止自动连读再执行。</div>
+    <div class="row">
+      <button class="btn-blue" onclick="calibrate()">执行校准（力值 + 零点）</button>
+    </div>
+    <h2 style="margin-top:18px">仪表连接统计</h2>
+    <table id="meterStats"><thead><tr>
+      <th>仪表号</th><th>累计建连</th><th>当前连接</th><th>被拒(满两路)</th><th>成功读数</th><th>挂起</th>
+    </tr></thead><tbody></tbody></table>
+  </section>
+
+  <section class="card" style="grid-column:1/-1">
+    <h2>挂起一笔旧机读数（复现/连读测试）</h2>
+    <div class="row">
+      <label>token</label><input type="text" id="holdToken" placeholder="自动生成">
+      <button class="btn-amber" onclick="hold()">挂起当前读数</button>
+      <button class="btn-green" onclick="releaseHold()">放行挂起读数</button>
+    </div>
+    <div class="muted" id="holdMeta">挂起期间连接保持打开并占用仪表一路通道。</div>
+    <h2 style="margin-top:18px">操作与变更留痕</h2>
+    <div class="log" id="log"></div>
+  </section>
+</main>
+
+<script>
+let timer = null;
+function log(msg, cls='') {
+  const el = document.getElementById('log');
+  const d = document.createElement('div');
+  if (cls) d.className = cls;
+  d.textContent = new Date().toLocaleTimeString() + '  ' + msg;
+  el.prepend(d);
+}
+async function api(path, opts={}) {
+  const r = await fetch(path, {headers:{'Content-Type':'application/json'}, ...opts});
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || ('HTTP ' + r.status));
+  return data;
+}
+function meterTag(m) {
+  return '<span class="meter-tag ' + m + '">' + m + '</span>';
+}
+async function refreshState() {
+  const s = await api('/api/state');
+  const mb = document.getElementById('modeBadge');
+  mb.textContent = s.mode === 'legacy' ? '模式：故障版 legacy（长连接复用）' : '模式：修复版 fixed（每请求新连接）';
+  mb.className = 'badge ' + s.mode;
+  const tb = document.getElementById('targetBadge');
+  tb.textContent = '入口指向：' + (s.target || '?');
+  tb.className = 'badge ' + (s.target === 'M-NEW' ? 'new' : 'old');
+  document.getElementById('pid').textContent = s.pid;
+  document.getElementById('entry').textContent = s.entry.dest + ' → ' + s.entry.target;
+  document.getElementById('legacyPeer').innerHTML = s.legacy_peer
+    ? 'legacy 长连接实际对端：' + meterTag(s.legacy_peer) : '';
+  refreshStats();
+}
+async function refreshStats() {
+  const stats = await api('/api/meters');
+  const tb = document.querySelector('#meterStats tbody');
+  tb.innerHTML = '';
+  for (const [id, st] of Object.entries(stats)) {
+    const tr = document.createElement('tr');
+    if (st.error) { tr.innerHTML = '<td>'+id+'</td><td colspan=5 class="err">'+st.error+'</td>'; }
+    else {
+      tr.innerHTML = '<td>'+meterTag(id)+'</td><td>'+st.connections_total+
+        '</td><td>'+st.connections_active+'</td><td>'+st.connections_rejected+
+        '</td><td>'+st.reads_total+'</td><td>'+st.held_total+'</td>';
+    }
+    tb.appendChild(tr);
+  }
+}
+async function readOnce() {
+  try {
+    const r = await api('/api/read?kind=FORCE');
+    document.getElementById('forceVal').textContent = r.value.toFixed(3);
+    document.getElementById('forceMeter').outerHTML =
+      '<span id="forceMeter" class="meter-tag ' + r.meter_id + '">' + r.meter_id + '</span>';
+    document.getElementById('forceMeta').textContent =
+      '连接方式 ' + r.connection + ' · 就绪等待 ' + (r.wait_seconds*1000).toFixed(0) +
+      'ms · 总耗时 ' + (r.elapsed_seconds*1000).toFixed(0) + 'ms · 对端 ' + r.meter_id;
+    log('力值 ' + r.value.toFixed(3) + ' N 来自 ' + r.meter_id +
+        '（' + r.connection + '）', r.meter_id === 'M-NEW' ? 'ok' : 'warn');
+  } catch (e) { log('读数失败：' + e.message, 'err'); }
+}
+async function readZero() {
+  try {
+    const r = await api('/api/read?kind=ZERO');
+    log('零点 ' + r.value + ' 来自 ' + r.meter_id, 'ok');
+  } catch (e) { log('零点失败：' + e.message, 'err'); }
+}
+function toggleAuto() {
+  if (document.getElementById('auto').checked) {
+    timer = setInterval(readOnce, 1000);
+    log('开始自动连读');
+  } else {
+    clearInterval(timer); timer = null;
+    log('停止自动连读（看板停读）');
+  }
+}
+async function point(t) {
+  const r = await api('/api/point', {method:'POST', body:JSON.stringify({target:t})});
+  log('共享入口已改指 ' + t + '（符号链接 → ' + r.entry.dest + '）', 'warn');
+  refreshState();
+}
+async function doAction(a) {
+  const r = await api('/api/' + a, {method:'POST'});
+  log(a === 'fix' ? '已启用修复：丢弃旧长连接，后续每请求新建连接' :
+                    '已回退：入口指回 M-OLD，恢复 legacy 长连接模式', 'ok');
+  refreshState();
+}
+async function calibrate() {
+  try {
+    const r = await api('/api/calibrate');
+    const [f, z] = r.channels;
+    document.getElementById('calResult').innerHTML =
+      '目标机 <b>' + r.target + '</b><br>力值 ' + f.value.toFixed(3) +
+      ' N（' + meterTag(f.meter_id) + '），零点 ' + z.value +
+      '（' + meterTag(z.meter_id) + '）<br><span class="ok">' + r.wait_report +
+      '</span><br>判定：' + (r.ok ? '<span class="ok">通过（≤2s 且同机两路）</span>'
+                                  : '<span class="err">未通过</span>');
+    log('校准完成，总耗时 ' + r.total_elapsed_seconds + 's，对端 ' + r.target, 'ok');
+  } catch (e) {
+    document.getElementById('calResult').innerHTML = '<span class="err">' + e.message + '</span>';
+    log('校准失败：' + e.message, 'err');
+  }
+}
+async function hold() {
+  const token = document.getElementById('holdToken').value.trim() || undefined;
+  try {
+    const r = await api('/api/hold', {method:'POST', body:JSON.stringify({token})});
+    document.getElementById('holdToken').value = r.token;
+    document.getElementById('holdMeta').innerHTML =
+      '已挂起 token=<code>'+r.token+'</code>，连接对端 socket=<code>'+r.socket+
+      '</code>，等待放行…';
+    log('挂起读数 ' + r.token + '（模式 ' + r.mode + '，入口 ' + r.target + '）', 'warn');
+  } catch (e) { log('挂起失败：' + e.message, 'err'); }
+}
+async function releaseHold() {
+  const token = document.getElementById('holdToken').value.trim();
+  if (!token) return log('请先填写挂起 token', 'err');
+  try {
+    const r = await api('/api/hold/release', {method:'POST', body:JSON.stringify({token})});
+    const rd = r.reading || {};
+    document.getElementById('holdMeta').textContent =
+      '已放行：读数 ' + (rd.value ?? '?') + ' N，来自 ' + (rd.meter_id ?? '?') +
+      '，挂起持续 ' + (rd.elapsed_seconds ?? '?') + 's';
+    log('放行 ' + token + '，原连接由 ' + (rd.meter_id || '?') + ' 答复', 'ok');
+  } catch (e) { log('放行失败：' + e.message, 'err'); }
+}
+refreshState();
+setInterval(refreshState, 3000);
+</script>
+</body>
+</html>

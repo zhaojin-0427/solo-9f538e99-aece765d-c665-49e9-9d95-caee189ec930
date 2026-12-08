@@ -1,0 +1,75 @@
+# 测力台换表修复演示：两台常驻模拟仪表 + 一个看板服务
+# 启动：docker compose up --build
+# 自测：docker compose run --rm selftest
+services:
+  meter-old:
+    build: .
+    command:
+      - python3
+      - meters/meter_sim.py
+      - --id
+      - M-OLD
+      - --socket
+      - /var/run/force/meter-old.sock
+      - --control-dir
+      - /var/run/force/control
+      - --base-force
+      - "120.0"          # 旧机力值基线 120N
+    volumes:
+      - force-sockets:/var/run/force
+    restart: unless-stopped
+
+  meter-new:
+    build: .
+    command:
+      - python3
+      - meters/meter_sim.py
+      - --id
+      - M-NEW
+      - --socket
+      - /var/run/force/meter-new.sock
+      - --control-dir
+      - /var/run/force/control
+      - --base-force
+      - "240.0"          # 新机力值基线 240N，读数一眼可辨
+    volumes:
+      - force-sockets:/var/run/force
+    restart: unless-stopped
+
+  web:
+    build: .
+    command: ["python3", "app/server.py"]
+    ports:
+      - "8080:8080"
+    volumes:
+      - force-sockets:/var/run/force
+    cap_add:
+      - SYS_PTRACE        # 允许容器内 strace 看板进程，复现旧连接供数
+    security_opt:
+      - seccomp:unconfined
+    depends_on:
+      - meter-old
+      - meter-new
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  # 一键自测：错读复现 / 修复换机 / 回退 / 挂起连读 / 校准
+  selftest:
+    build: .
+    profiles: ["test"]
+    command: ["bash", "scripts/selftest.sh"]
+    volumes:
+      - force-sockets:/var/run/force
+    cap_add:
+      - SYS_PTRACE
+    security_opt:
+      - seccomp:unconfined
+    depends_on:
+      - web
+
+volumes:
+  force-sockets:
